@@ -1,3 +1,4 @@
+import type { Context } from '../cordis/context.ts'
 import type { ToolDefinition } from '../core/tools.ts'
 
 export function add(input: unknown): string {
@@ -22,4 +23,11 @@ export const addTool: ToolDefinition = {
         required: ['a', 'b'],
     },
     execute: add,
+}
+
+export function addPlugin(ctx: Context): undefined {
+    ctx.effect(() => {
+        const unregister = ctx.tools.register(addTool)
+        return unregister
+    })
 }

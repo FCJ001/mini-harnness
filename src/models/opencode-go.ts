@@ -43,11 +43,14 @@ function serializeMessage(message: Message) {
 }
 
 export function createOpenCodeGoModel(
-  tools: readonly ToolDefinition[],
-  sessionId = `ses_${randomUUID()}`,
+    tools: readonly ToolDefinition[] | (() => readonly ToolDefinition[]),
+    sessionId = `ses_${randomUUID()}`,
 ): Model {
-  // 恢复会话时传入原来的 ID，后续请求继续沿用它。
-  return messages => requestOpenCodeGo(messages, sessionId, tools)
+  return messages => {
+    // 每次请求模型前，取当前注册的工具。
+    const definitions = typeof tools === 'function' ? tools() : tools
+    return requestOpenCodeGo(messages, sessionId, definitions)
+  }
 }
 
 async function requestOpenCodeGo(

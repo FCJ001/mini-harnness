@@ -1,5 +1,6 @@
 type ToolCall = { id: string; name: string; input: unknown }
 type Tool = (input: unknown) => string
+type ToolLookup = Pick<ReadonlyMap<string, Tool>, 'get'>
 
 export type Message =
     | { role: 'user'; content: string }
@@ -12,14 +13,14 @@ export type Model = (messages: readonly Message[]) => Promise<string | ToolCall>
 export function runAgent(
     prompt: string,
     model: Model,
-    tools: ReadonlyMap<string, Tool> = new Map(),
+    tools: ToolLookup = new Map(),
 ): Promise<string> {
   return createSession(model, tools).send(prompt)
 }
 
 export function createSession(
   model: Model,
-  tools: ReadonlyMap<string, Tool> = new Map(),
+  tools: ToolLookup = new Map(),
   initialHistory: readonly Message[] = [],
 ) {
   let history = structuredClone(initialHistory)
@@ -52,7 +53,7 @@ export function createSession(
 async function runTurn(
   messages: Message[],
   model: Model,
-  tools: ReadonlyMap<string, Tool>,
+  tools: ToolLookup,
 ): Promise<string> {
   // 一轮对话可能多次请求模型。设置上限，避免模型一直调用工具。
   for (let step = 0; step < 4; step++) {
