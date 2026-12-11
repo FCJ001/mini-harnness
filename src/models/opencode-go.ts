@@ -42,14 +42,26 @@ function serializeMessage(message: Message) {
   }
 }
 
+const DEFAULT_INSTRUCTIONS = '按需使用工具，每次最多请求一次工具调用。'
+
 export function createOpenCodeGoModel(
     tools: readonly ToolDefinition[] | (() => readonly ToolDefinition[]),
     sessionId = `ses_${randomUUID()}`,
+    sessionInstructions: string | (() => string) = '',
 ): Model {
   return messages => {
+    const text = typeof sessionInstructions === 'function'
+      ? sessionInstructions()
+      : sessionInstructions
+
+    const instructions = text.trim()
+    const systemPrompt = instructions
+      ? `${DEFAULT_INSTRUCTIONS}\n\n${instructions}`
+      : DEFAULT_INSTRUCTIONS
+
     // 每次请求模型前，取当前注册的工具。
     const definitions = typeof tools === 'function' ? tools() : tools
-    return requestOpenCodeGo(messages, sessionId, definitions)
+    return requestOpenCodeGo(messages, sessionId, definitions, systemPrompt)
   }
 }
 
@@ -57,6 +69,7 @@ async function requestOpenCodeGo(
   messages: readonly Message[],
   sessionId: string,
   tools: readonly ToolDefinition[],
+  systemPrompt: string,
 ): ReturnType<Model> {
   const key = process.env.OPENCODE_GO_API_KEY
   if (!key) throw new Error('请设置 OPENCODE_GO_API_KEY')
@@ -76,7 +89,7 @@ async function requestOpenCodeGo(
       thinking: { type: 'disabled' },
       max_tokens: 512,
       messages: [
-        { role: 'system', content: '按需使用工具，每次最多请求一次工具调用。' },
+        { role: 'system', content: systemPrompt },
         ...messages.map(serializeMessage),
       ],
       tools: tools.map(({ name, description, parameters }) => ({

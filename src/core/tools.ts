@@ -1,4 +1,5 @@
 import type { Context } from '../cordis/context.ts'
+import type { EventListener } from '../cordis/events.ts'
 
 // parameters 供模型生成参数，execute 负责校验并执行实际收到的参数。
 export type ToolDefinition = {
@@ -8,8 +9,15 @@ export type ToolDefinition = {
   execute: (input: unknown) => string
 }
 
+type ToolRunner = EventListener<'tools/execute'>
+
 export class ToolRegistry {
   #definitions = new Map<string, ToolDefinition>()
+  #runTool?: ToolRunner
+
+  constructor(runTool?: ToolRunner) {
+    this.#runTool = runTool
+  }
 
   register(tool: ToolDefinition): () => undefined {
     const { name } = tool
@@ -31,15 +39,29 @@ export class ToolRegistry {
   }
 
   get(name: string): ToolDefinition['execute'] | undefined {
-    return this.#definitions.get(name)?.execute
+    const execute = this.#definitions.get(name)?.execute
+    const runTool = this.#runTool
+    if (!execute || !runTool) return execute
+
+    // Agent 调用这个函数时，才进入拦截链。
+    return input => runTool({ name, input }, () => execute(input))
   }
 
   list(): ToolDefinition[] {
     return [...this.#definitions.values()]
   }
+
+  scope(names: readonly string[]): Pick<ToolRegistry, 'get' | 'list'> {
+    const allowed = new Set(names)
+
+    return {
+      get: name => allowed.has(name) ? this.get(name) : undefined,
+      list: () => this.list().filter(tool => allowed.has(tool.name)),
+    }
+  }
 }
 
 export function toolsPlugin(ctx: Context): undefined {
-  const tools = new ToolRegistry()
+  const tools = new ToolRegistry((event, next) => ctx.waterfall('tools/execute', event, next))
   ctx.provide('tools', tools)
 }

@@ -1,7 +1,9 @@
 import { createInterface } from 'node:readline'
 import { Context } from './cordis/context.ts'
+import type { Listener } from './cordis/events.ts'
 import { createSession, runAgent } from './core/agent.ts'
 import { loadSession, saveSession } from './core/session-file.ts'
+import { systemPromptPlugin } from './core/system-prompt.ts'
 import { toolsPlugin } from './core/tools.ts'
 import { calculatorModel } from './models/calculator.ts'
 import { createOpenCodeGoModel } from './models/opencode-go.ts'
@@ -9,8 +11,30 @@ import { addPlugin } from './tools/add.ts'
 import { countCharsTool } from './tools/count-chars.ts'
 
 const args = process.argv.slice(2)
-const useOpenCodeGo = args[0] === '--go'
-const prompt = (useOpenCodeGo ? args.slice(1) : args).join(' ').trim()
+let useOpenCodeGo = false
+let trace = false
+let toolNames: string[] | undefined
+let systemInstructions = ''
+
+while (args[0] !== undefined) {
+  const flag = args[0]
+
+  if (flag === '--go') {
+    useOpenCodeGo = true
+  } else if (flag === '--trace') {
+    trace = true
+  } else if (flag.startsWith('--tools=')) {
+    toolNames = flag.slice('--tools='.length).split(',').map(name => name.trim()).filter(Boolean)
+  } else if (flag.startsWith('--system=')) {
+    systemInstructions = flag.slice('--system='.length)
+  } else {
+    break
+  }
+
+  args.shift()
+}
+
+const prompt = args.join(' ').trim()
 const sessionPath = '.mini-harness-session.json'
 const saveHistory = prompt === '--chat --save'
 const saved = saveHistory ? await loadSession(sessionPath) : undefined
@@ -18,18 +42,54 @@ const saved = saveHistory ? await loadSession(sessionPath) : undefined
 const ctx = new Context()
 
 try {
-  // 先提供工具表，再加载需要它的 add 插件。
+  // add 先声明依赖，工具表准备好后再启动。
+  ctx.plugin({
+    inject: ['tools'],
+    apply: addPlugin,
+  })
   ctx.plugin(toolsPlugin)
-  const tools = ctx.tools
-  ctx.plugin(addPlugin)
-  ctx.effect(() => tools.register(countCharsTool))
+  const registry = ctx.tools
+  ctx.effect(() => registry.register(countCharsTool))
+  const tools = toolNames === undefined ? registry : registry.scope(toolNames)
 
-  const model = useOpenCodeGo
-      ? createOpenCodeGoModel(() => tools.list(), saved?.id)
-      : calculatorModel
+  ctx.plugin(systemPromptPlugin)
+
+  if (systemInstructions.trim()) {
+    ctx.effect(() => ctx.systemPrompt.section({
+      name: 'cli:instructions',
+      order: 10,
+      text: systemInstructions,
+    }))
+  }
+
+  ctx.plugin({
+    inject: ['tools', 'systemPrompt'],
+    apply(modelCtx) {
+      const model = useOpenCodeGo
+        ? createOpenCodeGoModel(
+            () => tools.list(),
+            saved?.id,
+            () => modelCtx.systemPrompt.assemble(),
+          )
+        : calculatorModel
+
+      modelCtx.provide('llm', model)
+    },
+  })
+  const model = ctx.llm
+
+  const onToolResult: Listener = event => ctx.emit('tools/result', event)
+
+  if (trace) {
+    ctx.plugin(traceCtx => {
+      traceCtx.on('tools/result', event => {
+        console.error(`${event.name} -> ${event.result}`)
+      })
+    })
+  }
 
   if (prompt === '--chat' || saveHistory) {
-    const session = createSession(model, tools, saved?.messages)
+    const session = createSession(model, tools, saved?.messages, onToolResult)
     const rl = createInterface({
       input: process.stdin,
       output: process.stdout,
@@ -68,9 +128,9 @@ try {
       rl.close()
     }
   } else if (prompt) {
-    console.log(await runAgent(prompt, model, tools))
+    console.log(await runAgent(prompt, model, tools, onToolResult))
   } else {
-    console.error('用法 npm start -- [--go] "你的问题" 或 npm start -- [--go] --chat [--save]')
+    console.error('用法 npm start -- [--go] [--trace] [--tools=名称,名称] [--system=规则] "你的问题" 或 npm start -- [--go] [--trace] [--tools=名称,名称] [--system=规则] --chat [--save]')
     process.exitCode = 1
   }
 } finally {

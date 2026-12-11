@@ -1,8 +1,20 @@
+import type { Model } from '../core/agent.ts'
+import type { SystemPrompt } from '../core/system-prompt.ts'
 import type { ToolRegistry } from '../core/tools.ts'
 import { Fiber, type Disposer } from './fiber.ts'
+import {
+    Events,
+    type EventListener,
+    type EventName,
+    type ToolExecution,
+    type ToolNext,
+    type ToolResultEvent,
+} from './events.ts'
 
 type Services = {
     tools: ToolRegistry
+    llm: Model
+    systemPrompt: SystemPrompt
 }
 
 type Apply = (ctx: Context) => undefined
@@ -15,6 +27,7 @@ type Plugin = {
 type ContextState = {
     services: Partial<Services>
     waiting: Set<() => void>
+    events: Events
 }
 
 export class Context {
@@ -23,7 +36,7 @@ export class Context {
 
     constructor(
         fiber = new Fiber(),
-        state: ContextState = { services: {}, waiting: new Set() },
+        state: ContextState = { services: {}, waiting: new Set(), events: new Events() },
     ) {
         this.#fiber = fiber
         this.#state = state
@@ -33,6 +46,18 @@ export class Context {
         const tools = this.#state.services.tools
         if (!tools) throw new Error('服务尚未注册：tools')
         return tools
+    }
+
+    get llm(): Model {
+        const llm = this.#state.services.llm
+        if (!llm) throw new Error('服务尚未注册：llm')
+        return llm
+    }
+
+    get systemPrompt(): SystemPrompt {
+        const prompt = this.#state.services.systemPrompt
+        if (!prompt) throw new Error('服务尚未注册：systemPrompt')
+        return prompt
     }
 
     provide<K extends keyof Services>(name: K, service: Services[K]): Disposer {
@@ -100,6 +125,18 @@ export class Context {
         })
 
         return fiber
+    }
+
+    on<Name extends EventName>(name: Name, listener: EventListener<Name>): Disposer {
+        return this.effect(() => this.#state.events.on(name, listener))
+    }
+
+    emit(name: 'tools/result', event: ToolResultEvent): void {
+        this.#state.events.emit(name, event)
+    }
+
+    waterfall(name: 'tools/execute', event: ToolExecution, run: ToolNext): string {
+        return this.#state.events.waterfall(name, event, run)
     }
 
     effect(start: () => Disposer): Disposer {
