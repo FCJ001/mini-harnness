@@ -1,4 +1,4 @@
-import type { Model } from '../core/agent.ts'
+import type { AgentLoop, Model } from '../core/agent.ts'
 import type { SystemPrompt } from '../core/system-prompt.ts'
 import type { ToolRegistry } from '../core/tools.ts'
 import { Fiber, type Disposer } from './fiber.ts'
@@ -15,6 +15,7 @@ type Services = {
     tools: ToolRegistry
     llm: Model
     systemPrompt: SystemPrompt
+    agentLoop: AgentLoop
 }
 
 type Apply = (ctx: Context) => undefined
@@ -58,6 +59,12 @@ export class Context {
         const prompt = this.#state.services.systemPrompt
         if (!prompt) throw new Error('服务尚未注册：systemPrompt')
         return prompt
+    }
+
+    get agentLoop(): AgentLoop {
+        const loop = this.#state.services.agentLoop
+        if (!loop) throw new Error('服务尚未注册：agentLoop')
+        return loop
     }
 
     provide<K extends keyof Services>(name: K, service: Services[K]): Disposer {

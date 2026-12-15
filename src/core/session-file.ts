@@ -8,19 +8,50 @@ export type SavedSession = {
   messages: readonly Message[]
 }
 
+// 单工具和多工具消息共用这套检查。具体参数由对应的工具校验。
+function isToolCall(call: unknown): boolean {
+  return (
+    typeof call === 'object' && call !== null &&
+    'id' in call && typeof call.id === 'string' && call.id.trim() !== '' &&
+    'name' in call && typeof call.name === 'string' && call.name.trim() !== '' &&
+    'input' in call
+  )
+}
+
 function isMessage(value: unknown): value is Message {
-  if (typeof value !== 'object' || value === null || !('role' in value) ||
-      !('content' in value) || typeof value.content !== 'string') return false
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('role' in value) ||
+    !('content' in value) ||
+    typeof value.content !== 'string'
+  ) {
+    return false
+  }
 
   if (value.role === 'user') return true
-  if (value.role === 'tool') return 'toolCallId' in value && typeof value.toolCallId === 'string'
+  if (value.role === 'tool') {
+    return 'toolCallId' in value && typeof value.toolCallId === 'string'
+  }
   if (value.role !== 'assistant') return false
-  if (!('toolCall' in value)) return true
 
-  const call = value.toolCall
-  return typeof call === 'object' && call !== null &&
-    'id' in call && typeof call.id === 'string' &&
-    'name' in call && typeof call.name === 'string' && 'input' in call
+  // 兼容旧快照的单个调用，同一条消息只能使用一种格式。
+  if ('toolCall' in value) {
+    return !('toolCalls' in value) && isToolCall(value.toolCall)
+  }
+
+  if ('toolCalls' in value) {
+    const calls = value.toolCalls
+    if (!Array.isArray(calls) || calls.length === 0) return false
+    if (!calls.every(isToolCall)) return false
+
+    // 同一批调用的 ID 不能重复，否则结果无法一一配对。
+    const ids = calls.map(call => call.id)
+    return new Set(ids).size === calls.length
+  }
+
+  // 普通助手回复没有工具调用。
+  return true
 }
 
 export async function loadSession(path: string): Promise<SavedSession> {

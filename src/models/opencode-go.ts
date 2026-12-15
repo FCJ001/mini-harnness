@@ -21,20 +21,23 @@ function serializeMessage(message: Message) {
     case 'user':
       return { role: 'user', content: message.content }
     case 'assistant': {
-      const call = message.toolCall
-      if (!call) return { role: 'assistant', content: message.content }
+      // 兼容旧的单工具消息，统一转成数组再发给模型。
+      const calls = message.toolCalls ?? (message.toolCall ? [message.toolCall] : [])
+      if (calls.length === 0) {
+        return { role: 'assistant', content: message.content }
+      }
 
       return {
         role: 'assistant',
         content: message.content || null,
-        tool_calls: [{
+        tool_calls: calls.map(call => ({
           id: call.id,
           type: 'function',
           function: {
             name: call.name,
             arguments: JSON.stringify(call.input),
           },
-        }],
+        })),
       }
     }
     case 'tool':
@@ -42,7 +45,8 @@ function serializeMessage(message: Message) {
   }
 }
 
-const DEFAULT_INSTRUCTIONS = '按需使用工具，每次最多请求一次工具调用。'
+const DEFAULT_INSTRUCTIONS =
+  '按需使用工具。互不依赖的工具调用可以在同一次回复中提出。'
 
 export function createOpenCodeGoModel(
     tools: readonly ToolDefinition[] | (() => readonly ToolDefinition[]),
@@ -106,19 +110,27 @@ async function requestOpenCodeGo(
 
   const message = choice?.message
   if (!message) throw new Error('OpenCode Go 没有返回消息')
+
   const calls = message.tool_calls ?? []
-  if (calls.length > 1) throw new Error('本练习每轮只处理一个工具调用')
+  if (!Array.isArray(calls)) throw new Error('工具调用列表格式错误')
 
-  const call = calls[0]
-  if (call) {
-    const { id, function: fn } = call
-    if (typeof id !== 'string' || typeof fn?.name !== 'string' || typeof fn.arguments !== 'string') {
-      throw new Error('OpenCode Go 返回了无效的工具调用')
-    }
+  if (calls.length > 0) {
+    // 先解析整组调用，再交给 AgentLoop 逐个执行。
+    return calls.map(call => {
+      const id = call?.id
+      const fn = call?.function
+      if (
+        typeof id !== 'string' || !id.trim() ||
+        typeof fn?.name !== 'string' || !fn.name.trim() ||
+        typeof fn.arguments !== 'string'
+      ) {
+        throw new Error('OpenCode Go 返回了无效的工具调用')
+      }
 
-    // API 把参数装在 JSON 字符串里，解析后交给工具校验。
-    const input: unknown = JSON.parse(fn.arguments)
-    return { id, name: fn.name, input }
+      // 接口用 JSON 字符串传参数，工具接收的是解析后的值。
+      const input: unknown = JSON.parse(fn.arguments)
+      return { id, name: fn.name, input }
+    })
   }
 
   if (typeof message.content === 'string' && message.content.trim()) return message.content
