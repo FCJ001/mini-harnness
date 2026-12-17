@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/cli.ts",
-    "test": "node --test src/tools/read-file.test.ts",
+    "test": "node --test src/core/agent.test.ts src/tools/read-file.test.ts src/models/stream.test.ts",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

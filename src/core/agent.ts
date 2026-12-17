@@ -17,7 +17,8 @@ export type Message =
 
 // 模型可以直接回答，也可以一次请求一个或多个工具。
 export type Model = (
-  messages: readonly Message[]
+  messages: readonly Message[],
+  signal?: AbortSignal,
 ) => Promise<string | ToolCall | ToolCall[]>
 
 export function runAgent(
@@ -37,7 +38,8 @@ export function createSession(
   loop = new AgentLoop(),
 ) {
   let history = structuredClone(initialHistory)
-  let active = false
+  // 空闲时为 undefined，处理消息时保存这一轮的控制器。
+  let active: AbortController | undefined
 
   return {
     // 当前已完成轮次的快照，可用于保存会话。
@@ -45,19 +47,33 @@ export function createSession(
       return structuredClone(history)
     },
 
+    // 仅标记本轮取消，等 send 结束后再释放控制器。
+    cancel() {
+      active?.abort()
+    },
+
     async send(prompt: string): Promise<string> {
       if (active) throw new Error('当前会话正在处理上一条消息')
-      active = true
+
+      // 取消过的信号不能重置，每轮都创建一个新的控制器。
+      const controller = new AbortController()
+      active = controller
 
       try {
         // 在副本上执行本轮。成功后保存，失败时可从上一轮继续。
         const messages: Message[] = [...history, { role: 'user', content: prompt }]
-        const answer = await loop.runTurn(messages, model, tools, onToolResult)
+        const answer = await loop.runTurn(
+          messages, model, tools, onToolResult, controller.signal,
+        )
+
+        // 如果等待期间取消了本轮，抛出 AbortError，保留原来的历史。
+        controller.signal.throwIfAborted()
         messages.push({ role: 'assistant', content: answer })
         history = messages
         return answer
       } finally {
-        active = false
+        // 正常完成、取消或出错后，都允许下一次提问。
+        active = undefined
       }
     },
   }
@@ -73,10 +89,13 @@ export class AgentLoop {
       model: Model,
       tools: ToolLookup,
       onToolResult?: Listener,
+      signal?: AbortSignal,
   ): Promise<string> {
     // 一轮最多发四次模型请求。
     for (let step = 0; step < 4; step++) {
-      const result = await this.#runStep(messages, model, tools, onToolResult)
+      // 如果上一步执行后已取消，就不再请求模型。
+      signal?.throwIfAborted()
+      const result = await this.#runStep(messages, model, tools, onToolResult, signal)
       if (result.kind === 'answer') return result.text
     }
 
@@ -88,8 +107,11 @@ export class AgentLoop {
       model: Model,
       tools: ToolLookup,
       onToolResult?: Listener,
+      signal?: AbortSignal,
   ): Promise<StepResult> {
-    const reply = await model(messages)
+    const reply = await model(messages, signal)
+    // 等待模型时可能发生取消，先检查再处理回复。
+    signal?.throwIfAborted()
     if (typeof reply === 'string') return { kind: 'answer', text: reply }
 
     // 单个请求也放进数组，后面统一用循环处理。
@@ -111,6 +133,8 @@ export class AgentLoop {
 
     // 依次查找并执行工具，每次调用单独保存结果、通知监听器。
     for (const call of calls) {
+      // 同一批有多个调用时，取消后跳过剩余工具。
+      signal?.throwIfAborted()
       const tool = tools.get(call.name)
       if (!tool) throw new Error(`未知工具：${call.name}`)
 

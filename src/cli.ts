@@ -14,6 +14,7 @@ import { readFilePlugin } from './tools/read-file.ts'
 const args = process.argv.slice(2)
 let useOpenCodeGo = false
 let trace = false
+let stream = false
 let toolNames: string[] | undefined
 let systemInstructions = ''
 
@@ -22,6 +23,8 @@ while (args[0] !== undefined) {
 
   if (flag === '--go') {
     useOpenCodeGo = true
+  } else if (flag === '--stream') {
+    stream = true
   } else if (flag === '--trace') {
     trace = true
   } else if (flag.startsWith('--tools=')) {
@@ -33,6 +36,21 @@ while (args[0] !== undefined) {
   }
 
   args.shift()
+}
+
+// 流式输出目前只支持 OpenCode Go，沿用普通模式的工具范围。
+if (stream && !useOpenCodeGo) {
+  console.error('--stream 需要配合 --go 使用')
+  process.exit(1)
+}
+
+function printAnswer(answer: string) {
+  if (!stream) {
+    console.log(answer)
+  } else if (!answer.endsWith('\n')) {
+    // 流式模式已经逐段打印过正文，只补一个换行。
+    console.log()
+  }
 }
 
 const prompt = args.join(' ').trim()
@@ -75,6 +93,7 @@ try {
             () => tools.list(),
             saved?.id,
             () => modelCtx.systemPrompt.assemble(),
+            stream ? text => process.stdout.write(text) : undefined,
           )
         : calculatorModel
 
@@ -112,6 +131,16 @@ try {
       prompt: '你> ',
     })
 
+    // 回答中按 Ctrl+C 只取消本轮，等待输入时按 Ctrl+C 退出聊天。
+    let answering = false
+    rl.on('SIGINT', () => {
+      if (answering) {
+        session.cancel()
+      } else {
+        rl.close()
+      }
+    })
+
     // 等待模型时，输入流可能已经关闭。
     let showPrompt = process.stdin.isTTY === true
     rl.once('close', () => {
@@ -126,16 +155,29 @@ try {
         if (question === '/exit') break
 
         if (question) {
-          const answer = await session.send(question)
+          let answer: string | undefined
+          answering = true
 
-          if (saved) {
-            await saveSession(sessionPath, {
-              ...saved,
-              messages: session.getHistory(),
-            })
+          try {
+            answer = await session.send(question)
+          } catch (error) {
+            // 只处理取消，超时和其他错误继续向外抛出。
+            if (!(error instanceof Error && error.name === 'AbortError')) throw error
+            console.log('\n已取消本次回答')
+          } finally {
+            answering = false
           }
 
-          console.log(answer)
+          // 取消后跳过保存和打印，继续等待下一次提问。
+          if (answer !== undefined) {
+            if (saved) {
+              await saveSession(sessionPath, {
+                ...saved,
+                messages: session.getHistory(),
+              })
+            }
+            printAnswer(answer)
+          }
         }
 
         if (showPrompt) rl.prompt()
@@ -144,10 +186,25 @@ try {
       rl.close()
     }
   } else if (prompt) {
-    // 单次提问也使用上面创建好的会话。
-    console.log(await session.send(prompt))
+    // 单次提问没有 readline，直接监听进程的 Ctrl+C 信号。
+    const onInterrupt = () => session.cancel()
+    process.on('SIGINT', onInterrupt)
+
+    try {
+      const answer = await session.send(prompt)
+      printAnswer(answer)
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) throw error
+
+      console.error('\n已取消本次回答')
+      // 让程序完成下方的清理后再退出。
+      process.exitCode = 130
+    } finally {
+      process.off('SIGINT', onInterrupt)
+    }
   } else {
-    console.error('用法 npm start -- [--go] [--trace] [--tools=名称,名称] [--system=规则] "你的问题" 或 npm start -- [--go] [--trace] [--tools=名称,名称] [--system=规则] --chat [--save]')
+    console.error('用法 npm start -- [--go] [--trace] [--tools=名称,名称] [--system=规则] "你的问题" 或将问题换成 --chat [--save]')
+    console.error('流式示例 npm start -- --go --stream --trace --tools=add "请调用 add 计算 2 + 3"')
     process.exitCode = 1
   }
 } finally {
